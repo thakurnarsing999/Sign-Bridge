@@ -51,3 +51,5 @@ __pycache__/
 .env.local
 venv/
 .venv/
+
+*all_signs.pdf
