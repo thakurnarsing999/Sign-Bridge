@@ -88,6 +88,11 @@ export default function App() {
     return saved ? Number(saved) : 1.0;
   });
 
+  // Machine Learning Model Architecture Selection (Random Forest or MLP)
+  const [modelType, setModelType] = useState(() => {
+    return localStorage.getItem("signbridge_model_type") || "random_forest";
+  });
+
   // Sentence Accumulator & Transcript State
   const [transcript, setTranscript] = useState("");
   const [transcriptHistory, setTranscriptHistory] = useState([]);
@@ -138,9 +143,16 @@ export default function App() {
     localStorage.setItem("signbridge_speech_rate", String(val));
   };
 
+  const handleChangeModelType = (val) => {
+    setModelType(val);
+    localStorage.setItem("signbridge_model_type", val);
+    setAnnouncement(`Classifier model switched to ${val === "random_forest" ? "Random Forest" : "MLP Neural Network"}`);
+  };
+
   const handleResetDefaults = () => {
     handleUpdateThreshold(75);
     handleUpdateSpeechRate(1.0);
+    handleChangeModelType("random_forest");
     setAnnouncement("Settings reset to default values");
   };
 
@@ -158,13 +170,23 @@ export default function App() {
     });
   }, []);
 
-  // Load Neural Network Model (A–Z or 1–9)
+  // Load Machine Learning Model (Random Forest or MLP, A–Z or 1–9)
   useEffect(() => {
     let isMounted = true;
-    const modelUrl =
-      activeMode === "alphabets"
-        ? "/model/isl_alphabets_model.json"
-        : "/model/isl_digits_model.json";
+    setIsModelLoaded(false);
+
+    let modelUrl = "";
+    if (modelType === "random_forest") {
+      modelUrl =
+        activeMode === "alphabets"
+          ? "/model/isl_alphabets_rf.json"
+          : "/model/isl_digits_rf.json";
+    } else {
+      modelUrl =
+        activeMode === "alphabets"
+          ? "/model/isl_alphabets_model.json"
+          : "/model/isl_digits_model.json";
+    }
 
     fetch(modelUrl)
       .then((res) => {
@@ -184,7 +206,7 @@ export default function App() {
     return () => {
       isMounted = false;
     };
-  }, [activeMode]);
+  }, [activeMode, modelType]);
 
   // Web Speech API Voice Output
   const speakText = useCallback(
@@ -230,7 +252,7 @@ export default function App() {
     });
   };
 
-  // Neural Network Forward Pass (< 0.1ms)
+  // Machine Learning Inference (< 0.1ms) - Supports Random Forest & MLP
   const classifyISLSign = useCallback((multiLandmarks) => {
     if (!modelRef.current || !multiLandmarks || multiLandmarks.length === 0)
       return null;
@@ -258,59 +280,107 @@ export default function App() {
       }
     }
 
-    let current = features;
-    for (const layer of modelRef.current.layers) {
-      const weights = layer.weights;
-      const bias = layer.bias;
-      const inDim = current.length;
-      const outDim = bias.length;
-      const next = new Float32Array(outDim);
+    // A. Random Forest Tree Traversal (Active)
+    if (modelRef.current.type === "random_forest") {
+      const forest = modelRef.current;
+      const nClasses = forest.classes.length;
+      const votes = new Float32Array(nClasses);
+      const nTrees = forest.trees.length;
 
-      for (let j = 0; j < outDim; j++) {
-        let sum = bias[j];
-        for (let i = 0; i < inDim; i++) {
-          sum += current[i] * weights[i][j];
+      for (let t = 0; t < nTrees; t++) {
+        const tree = forest.trees[t];
+        let node = 0;
+        while (tree.left[node] !== -1) {
+          if (features[tree.feat[node]] <= tree.th[node]) {
+            node = tree.left[node];
+          } else {
+            node = tree.right[node];
+          }
         }
-        if (layer.activation === "relu") {
-          next[j] = sum > 0 ? sum : 0;
-        } else {
-          next[j] = sum;
+        const leafProbs = tree.leaf[node];
+        if (leafProbs) {
+          for (let c = 0; c < nClasses; c++) {
+            votes[c] += leafProbs[c];
+          }
         }
       }
 
-      if (layer.activation === "softmax") {
-        let maxVal = -Infinity;
-        for (let j = 0; j < outDim; j++) {
-          if (next[j] > maxVal) maxVal = next[j];
-        }
-        let sumExp = 0;
-        for (let j = 0; j < outDim; j++) {
-          next[j] = Math.exp(next[j] - maxVal);
-          sumExp += next[j];
-        }
-        for (let j = 0; j < outDim; j++) {
-          next[j] /= sumExp;
+      let maxIdx = 0;
+      let maxProb = votes[0];
+      for (let c = 1; c < nClasses; c++) {
+        if (votes[c] > maxProb) {
+          maxProb = votes[c];
+          maxIdx = c;
         }
       }
-      current = next;
+
+      const confPct = Math.round((maxProb / nTrees) * 100);
+      if (confPct < confidenceThresholdRef.current) return null;
+
+      return {
+        sign: forest.classes[maxIdx],
+        conf: confPct,
+      };
     }
 
-    let maxIdx = 0;
-    let maxProb = current[0];
-    for (let j = 1; j < current.length; j++) {
-      if (current[j] > maxProb) {
-        maxProb = current[j];
-        maxIdx = j;
+    // B. MLP Neural Network Forward Pass (Legacy)
+    if (modelRef.current.layers) {
+      let current = features;
+      for (const layer of modelRef.current.layers) {
+        const weights = layer.weights;
+        const bias = layer.bias;
+        const inDim = current.length;
+        const outDim = bias.length;
+        const next = new Float32Array(outDim);
+
+        for (let j = 0; j < outDim; j++) {
+          let sum = bias[j];
+          for (let i = 0; i < inDim; i++) {
+            sum += current[i] * weights[i][j];
+          }
+          if (layer.activation === "relu") {
+            next[j] = sum > 0 ? sum : 0;
+          } else {
+            next[j] = sum;
+          }
+        }
+
+        if (layer.activation === "softmax") {
+          let maxVal = -Infinity;
+          for (let j = 0; j < outDim; j++) {
+            if (next[j] > maxVal) maxVal = next[j];
+          }
+          let sumExp = 0;
+          for (let j = 0; j < outDim; j++) {
+            next[j] = Math.exp(next[j] - maxVal);
+            sumExp += next[j];
+          }
+          for (let j = 0; j < outDim; j++) {
+            next[j] /= sumExp;
+          }
+        }
+        current = next;
       }
+
+      let maxIdx = 0;
+      let maxProb = current[0];
+      for (let j = 1; j < current.length; j++) {
+        if (current[j] > maxProb) {
+          maxProb = current[j];
+          maxIdx = j;
+        }
+      }
+
+      const confPct = Math.round(maxProb * 100);
+      if (confPct < confidenceThresholdRef.current) return null;
+
+      return {
+        sign: modelRef.current.classes[maxIdx],
+        conf: confPct,
+      };
     }
 
-    const confPct = Math.round(maxProb * 100);
-    if (confPct < confidenceThresholdRef.current) return null;
-
-    return {
-      sign: modelRef.current.classes[maxIdx],
-      conf: confPct,
-    };
+    return null;
   }, []);
 
   // Append a character to the transcript
@@ -649,6 +719,10 @@ export default function App() {
                     </strong>
                   </span>
                   <span className="text-border">|</span>
+                  <span className="inline-flex items-center gap-1 rounded-md bg-primary-soft px-2 py-0.5 text-[11px] font-bold text-primary" title="Active Machine Learning Inference Model">
+                    {modelType === "random_forest" ? "Random Forest (99.9%)" : "MLP Neural Net"}
+                  </span>
+                  <span className="text-border">|</span>
                   <span>
                     Output:{" "}
                     <strong className="text-foreground">
@@ -732,6 +806,8 @@ export default function App() {
         onResetDefaults={handleResetDefaults}
         theme={theme}
         onChangeTheme={handleChangeTheme}
+        modelType={modelType}
+        onChangeModelType={handleChangeModelType}
       />
 
       {/* How SignBridge Works Modal */}

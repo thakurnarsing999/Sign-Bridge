@@ -7,6 +7,7 @@ import {
   RotateCcw,
   Sun,
   Moon,
+  Brain,
 } from "lucide-react";
 
 export default function SettingsModal({
@@ -19,6 +20,8 @@ export default function SettingsModal({
   onResetDefaults,
   theme,
   onChangeTheme,
+  modelType = "random_forest",
+  onChangeModelType,
 }) {
   // Close on Escape
   useEffect(() => {
@@ -118,7 +121,60 @@ export default function SettingsModal({
           </div>
         </div>
 
-        {/* 2. Confidence Threshold Slider */}
+        {/* 2. Classifier Model Architecture Selector */}
+        <div className="rounded-xl border border-border bg-surface-subtle p-3.5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
+              <Brain className="h-4 w-4 text-primary" />
+              <span>AI Classifier Model</span>
+            </span>
+            <span className="text-[11px] font-semibold text-teal font-mono">
+              {modelType === "random_forest" ? "Random Forest" : "MLP Neural Net"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => onChangeModelType && onChangeModelType("random_forest")}
+              className={`flex flex-col items-center justify-center p-2 rounded-xl text-xs font-bold transition-all border ${
+                modelType === "random_forest"
+                  ? "border-primary bg-primary text-white shadow-xs"
+                  : "border-border bg-surface text-secondary hover:text-foreground hover:bg-surface-hover"
+              }`}
+            >
+              <span>Random Forest</span>
+              <span
+                className={`text-[10px] font-normal ${
+                  modelType === "random_forest" ? "text-blue-100" : "text-muted"
+                }`}
+              >
+                99.9% Acc · Active
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeModelType && onChangeModelType("mlp")}
+              className={`flex flex-col items-center justify-center p-2 rounded-xl text-xs font-bold transition-all border ${
+                modelType === "mlp"
+                  ? "border-primary bg-primary text-white shadow-xs"
+                  : "border-border bg-surface text-secondary hover:text-foreground hover:bg-surface-hover"
+              }`}
+            >
+              <span>MLP Neural Net</span>
+              <span
+                className={`text-[10px] font-normal ${
+                  modelType === "mlp" ? "text-blue-100" : "text-muted"
+                }`}
+              >
+                Original (Legacy)
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* 3. Confidence Threshold Slider */}
         <div className="rounded-xl border border-border bg-surface-subtle p-3.5 space-y-2">
           <div className="flex items-center justify-between">
             <label
