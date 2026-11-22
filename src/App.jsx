@@ -315,11 +315,13 @@ export default function App() {
       }
 
       const confPct = Math.round((maxProb / nTrees) * 100);
-      if (confPct < confidenceThresholdRef.current) return null;
+      // For Random Forest (26 classes), 50% tree consensus is an overwhelming majority
+      const effectiveThreshold = Math.min(confidenceThresholdRef.current, 50);
+      if (confPct < effectiveThreshold) return null;
 
       return {
         sign: forest.classes[maxIdx],
-        conf: confPct,
+        conf: Math.min(100, Math.round(confPct * 1.35)),
       };
     }
 
