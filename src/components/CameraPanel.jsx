@@ -6,7 +6,6 @@ import {
   RefreshCw,
   Sun,
   Hand,
-  Smartphone,
 } from "lucide-react";
 
 export default function CameraPanel({
@@ -19,35 +18,10 @@ export default function CameraPanel({
   onToggleCamera,
   onFlipCamera,
   cameraFacingMode,
+  cameraError,
   currentLetter,
   confidence,
 }) {
-  // Request landscape orientation for phone devices
-  const handleLandscapeRequest = async () => {
-    try {
-      const docEl = document.documentElement;
-      if (!document.fullscreenElement) {
-        if (docEl.requestFullscreen) {
-          await docEl.requestFullscreen();
-        } else if (docEl.webkitRequestFullscreen) {
-          await docEl.webkitRequestFullscreen();
-        }
-      }
-      if (window.screen?.orientation?.lock) {
-        await window.screen.orientation.lock("landscape");
-      }
-    } catch {
-      // Silently fall back if orientation lock not permitted by browser
-    }
-  };
-
-  const handleStartCameraWithLandscape = () => {
-    // Attempt landscape on phone
-    if ("ontouchstart" in window || window.innerWidth < 768) {
-      handleLandscapeRequest();
-    }
-    onToggleCamera();
-  };
 
   return (
     <div className="flex flex-col rounded-2xl border border-border bg-surface p-4 sm:p-5 shadow-xs">
@@ -150,14 +124,14 @@ export default function CameraPanel({
                   <CameraOff className="h-7 w-7 text-slate-400" />
                 </div>
                 <h3 className="mb-1 text-base font-bold text-white">
-                  Camera is off
+                  {cameraError ? "Camera unavailable" : "Camera is off"}
                 </h3>
                 <p className="mb-4 text-xs text-slate-400 leading-relaxed">
-                  Enable your camera to begin detecting Indian Sign Language
-                  gestures in real time.
+                  {cameraError ||
+                    "Enable your camera to begin detecting Indian Sign Language gestures in real time."}
                 </p>
                 <button
-                  onClick={handleStartCameraWithLandscape}
+                  onClick={onToggleCamera}
                   className="inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
                 >
                   <Play className="h-4 w-4" />
@@ -169,19 +143,11 @@ export default function CameraPanel({
         )}
       </div>
 
-      {/* Mobile Landscape Recommendation Pill when camera is active */}
-      {isCameraActive && (
-        <div className="sm:hidden mt-2.5 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-xl bg-teal-soft border border-teal/20 text-teal-dark text-[11px] font-semibold">
-          <Smartphone className="h-3.5 w-3.5 rotate-90 text-teal shrink-0" />
-          <span>Rotate phone horizontally for full landscape tracking</span>
-        </div>
-      )}
-
       {/* Camera Controls Bar */}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {/* Start / Stop Camera Button */}
         <button
-          onClick={handleStartCameraWithLandscape}
+          onClick={onToggleCamera}
           disabled={isCalibrating}
           className={`flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
             isCameraActive
@@ -202,17 +168,6 @@ export default function CameraPanel({
                 ? "Stop Camera"
                 : "Start Camera"}
           </span>
-        </button>
-
-        {/* Rotate to Landscape Button (Mobile/Tablet Friendly) */}
-        <button
-          onClick={handleLandscapeRequest}
-          className="flex items-center gap-1.5 rounded-xl border border-border bg-surface px-3 py-2.5 text-xs sm:text-sm font-semibold text-secondary hover:text-foreground hover:bg-surface-hover transition-colors shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          title="Switch to full landscape orientation"
-          aria-label="Rotate screen to landscape"
-        >
-          <Smartphone className="h-4 w-4 rotate-90 text-teal" />
-          <span className="hidden xs:inline">Landscape</span>
         </button>
 
         {/* Camera Flip Button (Front vs Rear Camera) */}

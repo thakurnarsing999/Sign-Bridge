@@ -26,6 +26,7 @@ dist-ssr
 # Dataset & Large Files (DO NOT PUSH)
 archive/
 archive.zip
+ISL
 *.zip
 *.tar
 *.gz

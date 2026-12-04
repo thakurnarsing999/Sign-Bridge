@@ -72,6 +72,7 @@ export default function App() {
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [downloadStageText, setDownloadStageText] = useState("Camera ready");
   const [cameraFacingMode, setCameraFacingMode] = useState("user"); // 'user' (front) | 'environment' (rear)
+  const [cameraError, setCameraError] = useState("");
 
   // Real-Time Sign Detection State
   const [currentLetter, setCurrentLetter] = useState("-");
@@ -86,11 +87,6 @@ export default function App() {
   const [speechRate, setSpeechRate] = useState(() => {
     const saved = localStorage.getItem("signbridge_speech_rate");
     return saved ? Number(saved) : 1.0;
-  });
-
-  // Machine Learning Model Architecture Selection (Random Forest or MLP)
-  const [modelType, setModelType] = useState(() => {
-    return localStorage.getItem("signbridge_model_type") || "random_forest";
   });
 
   // Sentence Accumulator & Transcript State
@@ -113,11 +109,14 @@ export default function App() {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const cameraInstance = useRef(null);
+  const handsInstanceRef = useRef(null);
   const modelRef = useRef(null);
+  const modelCacheRef = useRef({});
 
   // Internal Stable Gesture Tracking Refs
   const lastDetectedSignRef = useRef("");
   const lastCommittedSignRef = useRef("");
+  const lastCommitTimeRef = useRef(0);
   const stableFrameCountRef = useRef(0);
   const silenceTimerRef = useRef(null);
   const autoSpaceIntervalRef = useRef(null);
@@ -143,16 +142,9 @@ export default function App() {
     localStorage.setItem("signbridge_speech_rate", String(val));
   };
 
-  const handleChangeModelType = (val) => {
-    setModelType(val);
-    localStorage.setItem("signbridge_model_type", val);
-    setAnnouncement(`Classifier model switched to ${val === "random_forest" ? "Random Forest" : "MLP Neural Network"}`);
-  };
-
   const handleResetDefaults = () => {
     handleUpdateThreshold(75);
     handleUpdateSpeechRate(1.0);
-    handleChangeModelType("random_forest");
     setAnnouncement("Settings reset to default values");
   };
 
@@ -170,22 +162,19 @@ export default function App() {
     });
   }, []);
 
-  // Load Machine Learning Model (Random Forest or MLP, A–Z or 1–9)
+  // Load Neural Network Model (A–Z or 1–9)
   useEffect(() => {
     let isMounted = true;
-    setIsModelLoaded(false);
 
-    let modelUrl = "";
-    if (modelType === "random_forest") {
-      modelUrl =
-        activeMode === "alphabets"
-          ? "/model/isl_alphabets_rf.json"
-          : "/model/isl_digits_rf.json";
-    } else {
-      modelUrl =
-        activeMode === "alphabets"
-          ? "/model/isl_alphabets_model.json"
-          : "/model/isl_digits_model.json";
+    const modelUrl =
+      activeMode === "alphabets"
+        ? "/model/isl_alphabets_v2.json"
+        : "/model/isl_digits_v2.json";
+
+    if (modelCacheRef.current[modelUrl]) {
+      modelRef.current = modelCacheRef.current[modelUrl];
+      setIsModelLoaded(true);
+      return;
     }
 
     fetch(modelUrl)
@@ -194,6 +183,7 @@ export default function App() {
         return res.json();
       })
       .then((data) => {
+        modelCacheRef.current[modelUrl] = data;
         if (isMounted) {
           modelRef.current = data;
           setIsModelLoaded(true);
@@ -206,7 +196,7 @@ export default function App() {
     return () => {
       isMounted = false;
     };
-  }, [activeMode, modelType]);
+  }, [activeMode]);
 
   // Web Speech API Voice Output
   const speakText = useCallback(
@@ -257,10 +247,16 @@ export default function App() {
     if (!modelRef.current || !multiLandmarks || multiLandmarks.length === 0)
       return null;
 
+    // Sort multiple hands left-to-right by wrist X so hand order is consistent across frames
+    const orderedLandmarks =
+      multiLandmarks.length === 2
+        ? [...multiLandmarks].sort((a, b) => a[0].x - b[0].x)
+        : multiLandmarks;
+
     const features = [];
     for (let h = 0; h < 2; h++) {
-      if (h < multiLandmarks.length) {
-        const lm = multiLandmarks[h];
+      if (h < orderedLandmarks.length) {
+        const lm = orderedLandmarks[h];
         const wrist = lm[0];
         const mcp = lm[9];
         const dx = wrist.x - mcp.x;
@@ -280,52 +276,7 @@ export default function App() {
       }
     }
 
-    // A. Random Forest Tree Traversal (Active)
-    if (modelRef.current.type === "random_forest") {
-      const forest = modelRef.current;
-      const nClasses = forest.classes.length;
-      const votes = new Float32Array(nClasses);
-      const nTrees = forest.trees.length;
-
-      for (let t = 0; t < nTrees; t++) {
-        const tree = forest.trees[t];
-        let node = 0;
-        while (tree.left[node] !== -1) {
-          if (features[tree.feat[node]] <= tree.th[node]) {
-            node = tree.left[node];
-          } else {
-            node = tree.right[node];
-          }
-        }
-        const leafProbs = tree.leaf[node];
-        if (leafProbs) {
-          for (let c = 0; c < nClasses; c++) {
-            votes[c] += leafProbs[c];
-          }
-        }
-      }
-
-      let maxIdx = 0;
-      let maxProb = votes[0];
-      for (let c = 1; c < nClasses; c++) {
-        if (votes[c] > maxProb) {
-          maxProb = votes[c];
-          maxIdx = c;
-        }
-      }
-
-      const confPct = Math.round((maxProb / nTrees) * 100);
-      // For Random Forest (26 classes), 50% tree consensus is an overwhelming majority
-      const effectiveThreshold = Math.min(confidenceThresholdRef.current, 50);
-      if (confPct < effectiveThreshold) return null;
-
-      return {
-        sign: forest.classes[maxIdx],
-        conf: Math.min(100, Math.round(confPct * 1.35)),
-      };
-    }
-
-    // B. MLP Neural Network Forward Pass (Legacy)
+    // MLP Neural Network Forward Pass (< 0.1ms)
     if (modelRef.current.layers) {
       let current = features;
       for (const layer of modelRef.current.layers) {
@@ -493,17 +444,29 @@ export default function App() {
   };
 
   // Start MediaPipe Hand Detection
-  const startMediaPipe = useCallback(() => {
+  const startMediaPipe = useCallback((facingOverride) => {
     const videoElement = videoRef.current;
     const canvasElement = canvasRef.current;
     if (!videoElement || !canvasElement) return;
 
+    // Clean up any previous MediaPipe Hands instance to prevent WASM memory leaks
+    if (handsInstanceRef.current) {
+      try {
+        handsInstanceRef.current.close();
+      } catch {
+        // Ignore cleanup errors
+      }
+      handsInstanceRef.current = null;
+    }
+
+    const activeFacing = facingOverride || cameraFacingMode;
     const canvasCtx = canvasElement.getContext("2d");
 
     const hands = new window.Hands({
       locateFile: (file) =>
         `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
     });
+    handsInstanceRef.current = hands;
 
     hands.setOptions({
       maxNumHands: 2,
@@ -548,10 +511,15 @@ export default function App() {
           if (result.sign === lastDetectedSignRef.current) {
             stableFrameCountRef.current += 1;
             if (stableFrameCountRef.current === 9) {
-              if (result.sign !== lastCommittedSignRef.current) {
+              const now = Date.now();
+              const isNewSign = result.sign !== lastCommittedSignRef.current;
+              const cooldownPassed = now - lastCommitTimeRef.current >= 1400;
+              if (isNewSign || cooldownPassed) {
                 commitCharacterToTranscript(result.sign);
                 lastCommittedSignRef.current = result.sign;
+                lastCommitTimeRef.current = now;
               }
+              stableFrameCountRef.current = 0;
             }
           } else {
             lastDetectedSignRef.current = result.sign;
@@ -577,14 +545,33 @@ export default function App() {
     if (typeof window.Camera !== "undefined") {
       const camera = new window.Camera(videoElement, {
         onFrame: async () => {
-          await hands.send({ image: videoElement });
+          if (handsInstanceRef.current) {
+            await handsInstanceRef.current.send({ image: videoElement });
+          }
         },
         width: 640,
         height: 480,
-        facingMode: cameraFacingMode,
+        facingMode: activeFacing,
       });
-      camera.start();
       cameraInstance.current = camera;
+      Promise.resolve(camera.start()).catch((err) => {
+        console.error("Camera start failed:", err);
+        setIsCameraActive(false);
+        setIsCalibrating(false);
+        cameraInstance.current = null;
+        if (handsInstanceRef.current) {
+          try {
+            handsInstanceRef.current.close();
+          } catch {
+            // Ignore cleanup errors
+          }
+          handsInstanceRef.current = null;
+        }
+        setCameraError(
+          "Could not access webcam. Please allow camera permissions and ensure a camera is connected."
+        );
+        setAnnouncement("Camera access failed");
+      });
     }
   }, [
     cameraFacingMode,
@@ -596,10 +583,22 @@ export default function App() {
   // Toggle Camera
   const toggleCamera = useCallback(() => {
     if (isCameraActive || isCalibrating) {
-      if (cameraInstance.current) cameraInstance.current.stop();
+      if (cameraInstance.current) {
+        cameraInstance.current.stop();
+        cameraInstance.current = null;
+      }
+      if (handsInstanceRef.current) {
+        try {
+          handsInstanceRef.current.close();
+        } catch {
+          // Ignore cleanup errors
+        }
+        handsInstanceRef.current = null;
+      }
       stopSpeaking();
       setIsCameraActive(false);
       setIsCalibrating(false);
+      setCameraError("");
       setDownloadProgress(0);
       setDownloadStageText("Camera ready");
       setCurrentLetter("-");
@@ -609,6 +608,7 @@ export default function App() {
       stableFrameCountRef.current = 0;
       setAnnouncement("Camera disabled");
     } else {
+      setCameraError("");
       setIsCalibrating(true);
       setDownloadProgress(15);
       setDownloadStageText("Initializing camera stream...");
@@ -647,7 +647,7 @@ export default function App() {
 
     if (isCameraActive && cameraInstance.current) {
       cameraInstance.current.stop();
-      startMediaPipe();
+      startMediaPipe(nextMode);
     }
   };
 
@@ -667,6 +667,14 @@ export default function App() {
       } else if (e.key === " " || e.code === "Space") {
         e.preventDefault();
         handleAddSpace();
+      } else if (e.key === "Backspace") {
+        e.preventDefault();
+        handleBackspace();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        handleUndo();
+      } else if (e.key === "Escape") {
+        handleClearTranscript();
       } else if (e.key === "?") {
         setIsOnboardingOpen((o) => !o);
       }
@@ -674,7 +682,14 @@ export default function App() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [toggleCamera, handleAddSpace, handleSelectMode]);
+  }, [
+    toggleCamera,
+    handleAddSpace,
+    handleBackspace,
+    handleUndo,
+    handleClearTranscript,
+    handleSelectMode,
+  ]);
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground selection:bg-teal-soft selection:text-teal-dark">
@@ -721,10 +736,6 @@ export default function App() {
                     </strong>
                   </span>
                   <span className="text-border">|</span>
-                  <span className="inline-flex items-center gap-1 rounded-md bg-primary-soft px-2 py-0.5 text-[11px] font-bold text-primary" title="Active Machine Learning Inference Model">
-                    {modelType === "random_forest" ? "Random Forest (99.9%)" : "MLP Neural Net"}
-                  </span>
-                  <span className="text-border">|</span>
                   <span>
                     Output:{" "}
                     <strong className="text-foreground">
@@ -747,6 +758,7 @@ export default function App() {
                   onToggleCamera={toggleCamera}
                   onFlipCamera={flipCamera}
                   cameraFacingMode={cameraFacingMode}
+                  cameraError={cameraError}
                   currentLetter={currentLetter}
                   confidence={confidence}
                   confidenceThreshold={confidenceThreshold}
@@ -808,8 +820,6 @@ export default function App() {
         onResetDefaults={handleResetDefaults}
         theme={theme}
         onChangeTheme={handleChangeTheme}
-        modelType={modelType}
-        onChangeModelType={handleChangeModelType}
       />
 
       {/* How SignBridge Works Modal */}
